@@ -57,6 +57,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 #ph.has #rm{display:block}
 #del{width:100%;height:48px;border-radius:14px;background:var(--cd);color:var(--rd);font-weight:600;display:none}
 #del.on{display:block}
+#ph.busy::after{content:attr(data-s);position:absolute;left:8px;bottom:8px;padding:4px 10px;border-radius:12px;background:rgba(0,0,0,.55);color:#fff;font-size:13px}
 #vw{position:fixed;inset:0;background:#000;display:none;z-index:9;align-items:center;justify-content:center}
 #vw.on{display:flex}
 #vw img{max-width:100%;max-height:100%}
@@ -95,7 +96,7 @@ const today=()=>{const d=new Date();return d.getFullYear()+"-"+pad(d.getMonth()+
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const col=n=>(CATS.find(c=>c[0]===n)||CATS[5])[1];
 const CAMERA='<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
-let db,rows=[],ym=today().slice(0,7),cur=null,photo=null,cat=CATS[0][0],urls=[],pu=null;
+let db,rows=[],ym=today().slice(0,7),cur=null,photo=null,cat=CATS[0][0],urls=[],pu=null,scanId=0,touched=false,tw=null;
 
 function open(){return new Promise((ok,no)=>{const r=indexedDB.open("uitgaven",1);r.onupgradeneeded=()=>r.result.createObjectStore("r",{keyPath:"id"});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
 const tx=(m,f)=>new Promise((ok,no)=>{const t=db.transaction("r",m);const o=f(t.objectStore("r"));t.oncomplete=()=>ok(o&&o.result);t.onerror=()=>no(t.error)});
@@ -126,7 +127,7 @@ function showPhoto(){
   else{$("#pa").innerHTML=CAMERA;$("#ph").classList.remove("has")}
 }
 function sheet(r){
-  cur=r||null;photo=r?r.photo||null:null;cat=r?r.cat:cat;
+  scanId++;touched=false;cur=r||null;photo=r?r.photo||null:null;cat=r?r.cat:cat;
   $("#amt").value=r?String(r.amount).replace(".",","):"";
   $("#dat").value=r?r.date:today();
   $("#nt").value=r?r.note:"";
@@ -134,24 +135,60 @@ function sheet(r){
   chips();showPhoto();$("#sh").classList.add("on");
   if(!r)setTimeout(()=>$("#amt").focus(),50);
 }
-function close(){$("#sh").classList.remove("on");$("#amt").blur()}
+function close(){scanId++;$("#sh").classList.remove("on");$("#amt").blur()}
 
 async function shrink(f){
   const bm=await createImageBitmap(f);
-  const k=Math.min(1,1400/Math.max(bm.width,bm.height));
+  const k=Math.min(1,1800/Math.max(bm.width,bm.height));
   const c=document.createElement("canvas");c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);
   c.getContext("2d").drawImage(bm,0,0,c.width,c.height);
   return new Promise(ok=>c.toBlob(ok,"image/jpeg",.72));
 }
 
+
+const RX=[["Brandstof",/shell|\bbp\b|esso|texaco|tamoil|q8|tankstation|benzine|diesel|euro ?95|brandstof|tango|gulf|repsol|cepsa/],["Gereedschap",/gamma|karwei|hornbach|praxis|bouwmarkt|hubo|brico|leroy|ferreter|bauhaus/],["Kantoor",/staples|office|kantoor|papier|inkt|printer|bruna/],["Reizen",/\bns\b|parkeer|parking|trein|hotel|booking|taxi|uber|vlucht|ryanair|snelweg|toll|peaje/],["Eten",/restaurant|caf[eé]|bakker|supermarkt|albert heijn|jumbo|lidl|aldi|\bplus\b|dirk|mercadona|snack|pizza|burger|kfc|mcdonald|bar |lunch|diner|bistro|coop|spar/]];
+function lib(){
+  if(window.Tesseract)return Promise.resolve();
+  const u=["https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.1/tesseract.min.js","https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"];
+  const go=i=>new Promise((ok,no)=>{const e=document.createElement("script");e.src=u[i];e.onload=ok;e.onerror=no;document.head.append(e)}).catch(x=>i+1<u.length?go(i+1):Promise.reject(x));
+  return go(0);
+}
+async function scan(b){
+  const id=scanId,ph=$("#ph"),st=x=>{ph.dataset.s=x;ph.classList.add("busy")},off=ms=>setTimeout(()=>ph.classList.remove("busy"),ms);
+  try{
+    st("Laden…");await lib();
+    st("Lezen…");tw=tw||await Tesseract.createWorker("nld+eng");
+    const r=await tw.recognize(b);
+    if(id!==scanId){ph.classList.remove("busy");return}
+    fill(r.data.text);
+    if($("#amt").value)ph.classList.remove("busy");else{st("Geen bedrag gevonden");off(4000)}
+  }catch(e){st("Mislukt: "+String((e&&e.message)||e).slice(0,40));off(8000)}
+}
+function fill(t){
+  const L=t.split("\n").map(x=>x.trim()).filter(Boolean);
+  const num=x=>{const i=Math.max(x.lastIndexOf(","),x.lastIndexOf("."));return parseFloat(x.slice(0,i).replace(/\D/g,"")+"."+x.slice(i+1))};
+  const re=/\d+(?:[.,]\d{3})*[.,]\d{2}(?!\d)/g;
+  const key=[],all=[];
+  L.forEach(l=>(l.match(re)||[]).map(num).filter(n=>n>0&&n<10000).forEach(n=>{all.push(n);if(/totaal|te betalen|a betalen|total|betaald|bedrag|amount|\bpin/i.test(l)&&!/btw|vat|iva|korting|bespaard/i.test(l))key.push(n)}));
+  const a=key.length?Math.max(...key):all.length?Math.max(...all):0;
+  if(a&&!$("#amt").value)$("#amt").value=a.toFixed(2).replace(".",",");
+  let d=null,m=t.match(/\b(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})\b/);
+  if(m){let y=+m[3];if(y<100)y+=2000;d=y+"-"+pad(+m[2])+"-"+pad(+m[1]);const v=new Date(d+"T12:00");if(isNaN(v)||+m[1]>31||+m[2]>12||v>Date.now()+864e5)d=null}
+  if(d&&!cur&&$("#dat").value===today())$("#dat").value=d;
+  const low=t.toLowerCase();
+  const c=RX.find(r=>r[1].test(low));
+  if(c&&!touched){cat=c[0];chips()}
+  const n=L.find(l=>/[a-zA-Z]{3,}/.test(l)&&l.length<=40);
+  if(n&&!$("#nt").value)$("#nt").value=n.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9.)]+$/g,"");
+}
 $("#add").onclick=()=>sheet();
 $("#x").onclick=close;
-$("#chips").onclick=e=>{const b=e.target.closest("button");if(b){cat=b.dataset.c;chips()}};
+$("#chips").onclick=e=>{const b=e.target.closest("button");if(b){cat=b.dataset.c;touched=true;chips()}};
 $("#lst").onclick=e=>{const b=e.target.closest(".r");if(b)sheet(rows.find(r=>r.id==b.dataset.id))};
 $("#pa").onclick=()=>{if(photo){$("#vw img").src=pu;$("#vw").classList.add("on")}else $("#fi").click()};
 $("#vw").onclick=()=>$("#vw").classList.remove("on");
 $("#rm").onclick=()=>{photo=null;showPhoto()};
-$("#fi").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{photo=await shrink(f)}catch(x){photo=f}showPhoto()};
+$("#fi").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{photo=await shrink(f)}catch(x){photo=f}showPhoto();if(!cur&&photo)scan(photo)};
 $("#ok").onclick=async()=>{
   const a=parseFloat($("#amt").value.replace(",","."));
   if(!(a>0)){$("#amt").focus();return}
